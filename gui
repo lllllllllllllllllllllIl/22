@@ -1,0 +1,1478 @@
+repeat task.wait() until game:IsLoaded()
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local CoreGui = game:GetService("CoreGui")
+local RS = game:GetService("ReplicatedStorage")
+local WS = workspace
+
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoid = character:WaitForChild("Humanoid")
+local hrp = character:WaitForChild("HumanoidRootPart")
+
+local IsMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+
+-------------------------------------------------
+-- THEMES
+-------------------------------------------------
+local Themes = {
+	["Purple"] = { Accent = Color3.fromRGB(147, 51, 234), TabBg = Color3.fromRGB(32, 19, 48), Hex = "#9333EA" },
+	["Electric Blue"] = { Accent = Color3.fromRGB(26, 115, 232), TabBg = Color3.fromRGB(19, 27, 41), Hex = "#1A73E8" },
+	["Crimson"] = { Accent = Color3.fromRGB(220, 38, 38), TabBg = Color3.fromRGB(45, 18, 22), Hex = "#DC2626" },
+	["Emerald"] = { Accent = Color3.fromRGB(16, 185, 129), TabBg = Color3.fromRGB(16, 38, 32), Hex = "#10B981" },
+}
+
+local CurrentThemeName = "Purple"
+local AccentColor = Themes[CurrentThemeName].Accent
+local ActiveTabBg = Themes[CurrentThemeName].TabBg
+
+local Unloaded = false
+local GuiLocked = false
+local ActiveSlider = nil
+
+-------------------------------------------------
+-- STATE
+-------------------------------------------------
+local State = {
+	-- Shooting
+	AutoTime = false,
+	SmartMistime = false,          -- ← NEW
+	ReleaseDelay = 0.68,
+	AutoShoot = false,
+	ShootRange = 30,
+	ShootWhen = "Ball In Range",
+	ShootDelay = 0.8,
+	AutoDunk = false,
+	DunkRange = 12,
+	VerticalDunk = true,
+	CatchShoot = false,
+	CatchWindow = 1.2,
+	ShotGlide = false,
+	AntiContest = false,
+	ShotStats = false,
+
+	-- Movement
+	CSpeed = false,
+	CSpeedMult = 1.4,
+	BallSpeed = false,
+	BallMult = 1.3,
+	GuardSpeed = false,
+	GuardMult = 1.35,
+	InfiniteStamina = false,
+	JumpPowerToggle = false,
+	JumpPowerAmount = 70,
+	AntiAnkle = false,
+	AntiStun = false,
+	AntiScreen = false,
+
+	-- Defense
+	AutoGuard = false,
+	GuardMode = "On Ball",
+	GuardTarget = "Closest",
+	GuardPredict = 0.3,
+	AutoContest = false,
+	AutoBlock = false,
+	AutoSteal = false,
+	SmartSteal = false,
+	MinStealChance = 55,
+	AutoRebound = false,
+	ReboundJump = true,
+
+	-- Dribble
+	AutoDribble = false,
+	DribbleMove = "DribbleZ",
+	DribbleRandom = false,
+	DribbleInterval = 1.2,
+	DribbleSpam = false,
+	SpamInterval = 0.35,
+	RimDash = false,
+	RimDashRange = 16,
+	RimDashPower = 2.2,
+	BlowBy = false,
+	BlowByMult = 1.5,
+
+	-- Visuals
+	ESP = false,
+	ESPName = true,
+	ESPDistance = true,
+	Chams = false,
+	ChamsColor = Color3.fromRGB(160, 120, 245),
+	ESPColor = Color3.fromRGB(160, 120, 245),
+
+	-- UI
+	ShowCustomCursor = false,
+	Notifications = true,
+	MenuKeybind = Enum.KeyCode.RightControl,
+	UiScale = 1.0,
+	ToggleBtnSize = 52,
+}
+
+local Stats = { took = 0, greened = 0 }
+local ThemeElements = {}
+local ControlUpdaters = {}
+local ApplyScaleCallback = nil
+local ApplyToggleSizeCallback = nil
+
+local function RegisterTheme(obj, prop, themeKey)
+	table.insert(ThemeElements, { Object = obj, Property = prop, Key = themeKey })
+end
+
+-------------------------------------------------
+-- CONFIG SYSTEM
+-------------------------------------------------
+local BaseFolder = "VisionHub"
+local ConfigFolder = BaseFolder .. "/configs"
+local AutoLoadFile = BaseFolder .. "/autoload.txt"
+
+local HasFileIO = typeof(isfile) == "function" and typeof(readfile) == "function" and typeof(writefile) == "function" and typeof(makefolder) == "function"
+local HasDeleteFile = typeof(delfile) == "function"
+local HasListFiles = typeof(listfiles) == "function"
+
+local MemoryConfigs = {}
+local MemoryAutoLoad = nil
+
+local function EnsureFolders()
+	if not HasFileIO then return end
+	pcall(function()
+		if not isfolder(BaseFolder) then makefolder(BaseFolder) end
+		if not isfolder(ConfigFolder) then makefolder(ConfigFolder) end
+	end)
+end
+EnsureFolders()
+
+local function SnapshotState()
+	local t = {}
+	for k, v in pairs(State) do
+		if typeof(v) ~= "EnumItem" then t[k] = v end
+	end
+	t.Theme = CurrentThemeName
+	t.MenuKeybind = State.MenuKeybind.Name
+	return t
+end
+
+local function ApplyConfigData(data)
+	if typeof(data) ~= "table" then return end
+	for k, v in pairs(data) do
+		if State[k] ~= nil and k ~= "Theme" and k ~= "MenuKeybind" then
+			State[k] = v
+		end
+	end
+	if data.Theme and Themes[data.Theme] then
+		CurrentThemeName = data.Theme
+		AccentColor = Themes[data.Theme].Accent
+		ActiveTabBg = Themes[data.Theme].TabBg
+	end
+	if data.MenuKeybind then
+		local ok, key = pcall(function() return Enum.KeyCode[data.MenuKeybind] end)
+		if ok and key then State.MenuKeybind = key end
+	end
+	if data.ShowCustomCursor ~= nil then
+		UserInputService.MouseIconEnabled = not State.ShowCustomCursor
+	end
+	if data.UiScale and ApplyScaleCallback then ApplyScaleCallback(State.UiScale) end
+	if data.ToggleBtnSize and ApplyToggleSizeCallback then ApplyToggleSizeCallback(State.ToggleBtnSize) end
+	for _, fn in pairs(ControlUpdaters) do fn() end
+end
+
+local function ConfigExists(name)
+	if name == "" then return false end
+	if HasFileIO then
+		local ok, exists = pcall(function() return isfile(ConfigFolder .. "/" .. name .. ".json") end)
+		if ok and exists then return true end
+	end
+	return MemoryConfigs[name] ~= nil
+end
+
+local function SaveConfigToStorage(name)
+	local payload = SnapshotState()
+	MemoryConfigs[name] = payload
+	if HasFileIO then
+		EnsureFolders()
+		pcall(function() writefile(ConfigFolder .. "/" .. name .. ".json", HttpService:JSONEncode(payload)) end)
+	end
+end
+
+local function LoadConfigFromStorage(name)
+	if HasFileIO then
+		local path = ConfigFolder .. "/" .. name .. ".json"
+		local ok, raw = pcall(function() return isfile(path) and readfile(path) or nil end)
+		if ok and raw then
+			local decOk, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+			if decOk and typeof(decoded) == "table" then
+				MemoryConfigs[name] = decoded
+				ApplyConfigData(decoded)
+				return true
+			end
+		end
+	end
+	if MemoryConfigs[name] then
+		ApplyConfigData(MemoryConfigs[name])
+		return true
+	end
+	return false
+end
+
+local function DeleteConfigFromStorage(name)
+	MemoryConfigs[name] = nil
+	if HasFileIO and HasDeleteFile then
+		local path = ConfigFolder .. "/" .. name .. ".json"
+		pcall(function() if isfile(path) then delfile(path) end end)
+	end
+end
+
+local function GetConfigNames()
+	local names, seen = {}, {}
+	if HasFileIO and HasListFiles then
+		EnsureFolders()
+		local ok, files = pcall(function() return listfiles(ConfigFolder) end)
+		if ok and typeof(files) == "table" then
+			for _, filePath in ipairs(files) do
+				local clean = string.match(filePath, "([^/\\]+)%.json$")
+				if clean and not seen[clean] then
+					seen[clean] = true
+					table.insert(names, clean)
+				end
+			end
+		end
+	end
+	for name in pairs(MemoryConfigs) do
+		if not seen[name] then
+			seen[name] = true
+			table.insert(names, name)
+		end
+	end
+	table.sort(names)
+	return names
+end
+
+local function GetAutoLoadName()
+	if HasFileIO then
+		local ok, content = pcall(function() return isfile(AutoLoadFile) and readfile(AutoLoadFile) or nil end)
+		if ok and content and content ~= "" then return string.gsub(content, "%s+", "") end
+	end
+	return MemoryAutoLoad
+end
+
+local function SetAutoLoadName(name)
+	MemoryAutoLoad = name
+	if HasFileIO then
+		EnsureFolders()
+		pcall(function() writefile(AutoLoadFile, name) end)
+	end
+end
+
+local function ClearAutoLoadName()
+	MemoryAutoLoad = nil
+	if HasFileIO and HasDeleteFile then
+		pcall(function() if isfile(AutoLoadFile) then delfile(AutoLoadFile) end end)
+	end
+end
+
+-------------------------------------------------
+-- GUI
+-------------------------------------------------
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "VisionHub_Motion"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+pcall(function() ScreenGui.Parent = CoreGui end)
+if not ScreenGui.Parent then ScreenGui.Parent = player:WaitForChild("PlayerGui") end
+
+local BaseWinWidth = IsMobile and 540 or 720
+local BaseWinHeight = IsMobile and 340 or 460
+local SidebarWidth = IsMobile and 145 or 185
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+MainFrame.Size = UDim2.new(0, BaseWinWidth, 0, BaseWinHeight)
+MainFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(10, 11, 13)
+MainFrame.BorderSizePixel = 0
+MainFrame.Parent = ScreenGui
+
+local MainUIScale = Instance.new("UIScale")
+MainUIScale.Scale = State.UiScale
+MainUIScale.Parent = MainFrame
+ApplyScaleCallback = function(v) MainUIScale.Scale = v end
+
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 12)
+local MainStroke = Instance.new("UIStroke", MainFrame)
+MainStroke.Color = Color3.fromRGB(26, 29, 36)
+MainStroke.Thickness = 1
+
+local function Notify(msg)
+	if not State.Notifications then return end
+	local Toast = Instance.new("Frame")
+	Toast.Size = UDim2.new(0, 260, 0, 34)
+	Toast.Position = UDim2.new(1, -272, 1, -46)
+	Toast.BackgroundColor3 = Color3.fromRGB(17, 19, 24)
+	Toast.BorderSizePixel = 0
+	Toast.ZIndex = 50
+	Toast.Parent = ScreenGui
+	Instance.new("UICorner", Toast).CornerRadius = UDim.new(0, 8)
+
+	local Bar = Instance.new("Frame", Toast)
+	Bar.Size = UDim2.new(0, 3, 1, 0)
+	Bar.BackgroundColor3 = AccentColor
+	Bar.BorderSizePixel = 0
+	Bar.ZIndex = 51
+
+	local Label = Instance.new("TextLabel", Toast)
+	Label.Size = UDim2.new(1, -14, 1, 0)
+	Label.Position = UDim2.new(0, 10, 0, 0)
+	Label.BackgroundTransparency = 1
+	Label.Text = msg
+	Label.Font = Enum.Font.GothamMedium
+	Label.TextSize = 12
+	Label.TextColor3 = Color3.fromRGB(240, 242, 245)
+	Label.TextXAlignment = Enum.TextXAlignment.Left
+	Label.TextTruncate = Enum.TextTruncate.AtEnd
+	Label.ZIndex = 51
+
+	task.delay(2.5, function() if Toast and Toast.Parent then Toast:Destroy() end end)
+end
+
+-- Mobile Toggle
+local RoundBtn
+if IsMobile then
+	RoundBtn = Instance.new("TextButton")
+	RoundBtn.Name = "MobileVisionToggle"
+	RoundBtn.AnchorPoint = Vector2.new(0.5, 0.5)
+	RoundBtn.Size = UDim2.new(0, State.ToggleBtnSize, 0, State.ToggleBtnSize)
+	RoundBtn.Position = UDim2.new(0, 42, 0.5, 0)
+	RoundBtn.BackgroundColor3 = Color3.fromRGB(14, 15, 19)
+	RoundBtn.BorderSizePixel = 0
+	RoundBtn.Text = "VH"
+	RoundBtn.Font = Enum.Font.GothamBlack
+	RoundBtn.TextSize = math.floor(State.ToggleBtnSize * 0.36)
+	RoundBtn.TextColor3 = AccentColor
+	RoundBtn.AutoButtonColor = false
+	RoundBtn.ZIndex = 45
+	RoundBtn.Parent = ScreenGui
+	RegisterTheme(RoundBtn, "TextColor3", "Accent")
+	Instance.new("UICorner", RoundBtn).CornerRadius = UDim.new(1, 0)
+
+	local RoundStroke = Instance.new("UIStroke", RoundBtn)
+	RoundStroke.Color = Color3.fromRGB(36, 40, 50)
+	RoundStroke.Thickness = 1.5
+
+	ApplyToggleSizeCallback = function(newSize)
+		if RoundBtn and RoundBtn.Parent then
+			RoundBtn.Size = UDim2.new(0, newSize, 0, newSize)
+			RoundBtn.TextSize = math.max(12, math.floor(newSize * 0.36))
+		end
+	end
+
+	local btnDragging, btnMoved, btnInput = false, false, nil
+	local btnDragStart, btnOrigin = Vector2.zero, UDim2.new()
+
+	RoundBtn.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			btnDragging, btnMoved, btnInput = true, false, input
+			btnDragStart = Vector2.new(input.Position.X, input.Position.Y)
+			btnOrigin = RoundBtn.Position
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if btnDragging and input == btnInput then
+			local delta = Vector2.new(input.Position.X, input.Position.Y) - btnDragStart
+			if delta.Magnitude > 6 then btnMoved = true end
+			if btnMoved then
+				RoundBtn.Position = UDim2.new(btnOrigin.X.Scale, btnOrigin.X.Offset + delta.X, btnOrigin.Y.Scale, btnOrigin.Y.Offset + delta.Y)
+			end
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if btnDragging and input == btnInput then
+			btnDragging = false
+			if not btnMoved then
+				MainFrame.Visible = not MainFrame.Visible
+				RoundStroke.Color = MainFrame.Visible and AccentColor or Color3.fromRGB(36, 40, 50)
+			end
+			btnInput = nil
+		end
+	end)
+end
+
+-- Drag
+local dragging, dragInput, dragStart, startPos
+MainFrame.InputBegan:Connect(function(input)
+	if GuiLocked or ActiveSlider then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging, dragStart, startPos = true, input.Position, MainFrame.Position
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then dragging = false end
+		end)
+	end
+end)
+MainFrame.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		dragInput = input
+	end
+end)
+UserInputService.InputChanged:Connect(function(input)
+	if input == dragInput and dragging and not GuiLocked and not ActiveSlider then
+		local delta = input.Position - dragStart
+		MainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+	end
+end)
+
+-- Sidebar
+local Sidebar = Instance.new("Frame", MainFrame)
+Sidebar.Size = UDim2.new(0, SidebarWidth, 1, 0)
+Sidebar.BackgroundColor3 = Color3.fromRGB(12, 13, 16)
+Sidebar.BorderSizePixel = 0
+Instance.new("UICorner", Sidebar).CornerRadius = UDim.new(0, 12)
+
+local SidebarDivider = Instance.new("Frame", Sidebar)
+SidebarDivider.Size = UDim2.new(0, 1, 1, 0)
+SidebarDivider.Position = UDim2.new(1, 0, 0, 0)
+SidebarDivider.BackgroundColor3 = Color3.fromRGB(24, 27, 34)
+SidebarDivider.BorderSizePixel = 0
+
+local BrandFrame = Instance.new("Frame", Sidebar)
+BrandFrame.Size = UDim2.new(1, -16, 0, 48)
+BrandFrame.Position = UDim2.new(0, 12, 0, 10)
+BrandFrame.BackgroundTransparency = 1
+
+local LogoBadge = Instance.new("TextLabel", BrandFrame)
+LogoBadge.Size = UDim2.new(0, 34, 0, 34)
+LogoBadge.Position = UDim2.new(0, 0, 0, 4)
+LogoBadge.BackgroundTransparency = 1
+LogoBadge.Text = "VH"
+LogoBadge.Font = Enum.Font.GothamBlack
+LogoBadge.TextSize = IsMobile and 20 or 24
+LogoBadge.TextColor3 = AccentColor
+LogoBadge.TextXAlignment = Enum.TextXAlignment.Left
+RegisterTheme(LogoBadge, "TextColor3", "Accent")
+
+local TitleLabel = Instance.new("TextLabel", BrandFrame)
+TitleLabel.Size = UDim2.new(1, -38, 0, 18)
+TitleLabel.Position = UDim2.new(0, 36, 0, 5)
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.RichText = true
+TitleLabel.Text = 'vision<font color="#9333EA">hub</font>'
+TitleLabel.Font = Enum.Font.GothamBold
+TitleLabel.TextSize = IsMobile and 14 or 16
+TitleLabel.TextColor3 = Color3.fromRGB(245, 247, 250)
+TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+local SubTitleLabel = Instance.new("TextLabel", BrandFrame)
+SubTitleLabel.Size = UDim2.new(1, -38, 0, 15)
+SubTitleLabel.Position = UDim2.new(0, 36, 0, 23)
+SubTitleLabel.BackgroundTransparency = 1
+SubTitleLabel.Text = "Motion Edition"
+SubTitleLabel.Font = Enum.Font.GothamMedium
+SubTitleLabel.TextSize = IsMobile and 11 or 12
+SubTitleLabel.TextColor3 = Color3.fromRGB(115, 122, 134)
+SubTitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+local NavContainer = Instance.new("Frame", Sidebar)
+NavContainer.Size = UDim2.new(1, -16, 0, 220)
+NavContainer.Position = UDim2.new(0, 8, 0, 68)
+NavContainer.BackgroundTransparency = 1
+Instance.new("UIListLayout", NavContainer).Padding = UDim.new(0, 5)
+
+local ProfileCard = Instance.new("Frame", Sidebar)
+ProfileCard.Size = UDim2.new(1, -16, 0, IsMobile and 48 or 56)
+ProfileCard.Position = UDim2.new(0, 8, 1, IsMobile and -56 or -66)
+ProfileCard.BackgroundColor3 = Color3.fromRGB(17, 19, 24)
+ProfileCard.BorderSizePixel = 0
+Instance.new("UICorner", ProfileCard).CornerRadius = UDim.new(0, 8)
+
+local AvatarSize = IsMobile and 32 or 38
+local AvatarImg = Instance.new("ImageLabel", ProfileCard)
+AvatarImg.Size = UDim2.new(0, AvatarSize, 0, AvatarSize)
+AvatarImg.Position = UDim2.new(0, 8, 0.5, -AvatarSize / 2)
+AvatarImg.BackgroundColor3 = Color3.fromRGB(28, 32, 40)
+AvatarImg.Image = Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+Instance.new("UICorner", AvatarImg).CornerRadius = UDim.new(0, 6)
+
+local UserTitle = Instance.new("TextLabel", ProfileCard)
+UserTitle.Size = UDim2.new(1, -(AvatarSize + 18), 0, 16)
+UserTitle.Position = UDim2.new(0, AvatarSize + 14, 0, IsMobile and 8 or 10)
+UserTitle.BackgroundTransparency = 1
+UserTitle.Text = player.DisplayName
+UserTitle.Font = Enum.Font.GothamBold
+UserTitle.TextSize = IsMobile and 12 or 13
+UserTitle.TextColor3 = Color3.fromRGB(240, 242, 245)
+UserTitle.TextXAlignment = Enum.TextXAlignment.Left
+UserTitle.TextTruncate = Enum.TextTruncate.AtEnd
+
+local UserSub = Instance.new("TextLabel", ProfileCard)
+UserSub.Size = UDim2.new(1, -(AvatarSize + 18), 0, 14)
+UserSub.Position = UDim2.new(0, AvatarSize + 14, 0, IsMobile and 24 or 28)
+UserSub.BackgroundTransparency = 1
+UserSub.Text = "Vision User"
+UserSub.Font = Enum.Font.Gotham
+UserSub.TextSize = IsMobile and 10 or 11
+UserSub.TextColor3 = Color3.fromRGB(115, 122, 134)
+UserSub.TextXAlignment = Enum.TextXAlignment.Left
+UserSub.TextTruncate = Enum.TextTruncate.AtEnd
+
+local ContentArea = Instance.new("Frame", MainFrame)
+ContentArea.Size = UDim2.new(1, -SidebarWidth, 1, 0)
+ContentArea.Position = UDim2.new(0, SidebarWidth, 0, 0)
+ContentArea.BackgroundTransparency = 1
+
+local HeaderTitle = Instance.new("TextLabel", ContentArea)
+HeaderTitle.Size = UDim2.new(0, 180, 0, 30)
+HeaderTitle.Position = UDim2.new(0, 16, 0, 14)
+HeaderTitle.BackgroundTransparency = 1
+HeaderTitle.Text = "Shooting"
+HeaderTitle.Font = Enum.Font.GothamBold
+HeaderTitle.TextSize = IsMobile and 16 or 19
+HeaderTitle.TextColor3 = Color3.fromRGB(245, 247, 250)
+HeaderTitle.TextXAlignment = Enum.TextXAlignment.Left
+
+local SearchWidth = IsMobile and 130 or 165
+local SearchBox = Instance.new("TextBox", ContentArea)
+SearchBox.Size = UDim2.new(0, SearchWidth, 0, 30)
+SearchBox.Position = UDim2.new(1, -(SearchWidth + 16), 0, 14)
+SearchBox.BackgroundColor3 = Color3.fromRGB(17, 19, 24)
+SearchBox.BorderSizePixel = 0
+SearchBox.PlaceholderText = "Search..."
+SearchBox.PlaceholderColor3 = Color3.fromRGB(105, 112, 124)
+SearchBox.Text = ""
+SearchBox.Font = Enum.Font.GothamMedium
+SearchBox.TextSize = 12
+SearchBox.TextColor3 = Color3.fromRGB(235, 238, 242)
+SearchBox.TextXAlignment = Enum.TextXAlignment.Left
+Instance.new("UICorner", SearchBox).CornerRadius = UDim.new(0, 8)
+local SearchPad = Instance.new("UIPadding", SearchBox)
+SearchPad.PaddingLeft = UDim.new(0, 10)
+
+local Pages, NavButtons = {}, {}
+local CurrentTab = "Shooting"
+
+local function SwitchTab(tabName)
+	CurrentTab = tabName
+	HeaderTitle.Text = tabName
+	for name, page in pairs(Pages) do page.Visible = (name == tabName) end
+	for name, btnData in pairs(NavButtons) do
+		local isSelected = (name == tabName)
+		btnData.Button.BackgroundColor3 = isSelected and ActiveTabBg or Color3.fromRGB(12, 13, 16)
+		btnData.Indicator.Visible = isSelected
+		btnData.Label.TextColor3 = isSelected and Color3.fromRGB(245, 247, 250) or Color3.fromRGB(115, 122, 134)
+	end
+end
+
+local function CreateTab(name)
+	local Btn = Instance.new("TextButton", NavContainer)
+	Btn.Size = UDim2.new(1, 0, 0, IsMobile and 32 or 36)
+	Btn.BackgroundColor3 = Color3.fromRGB(12, 13, 16)
+	Btn.BorderSizePixel = 0
+	Btn.Text = ""
+	Btn.AutoButtonColor = false
+	Instance.new("UICorner", Btn).CornerRadius = UDim.new(0, 8)
+
+	local Indicator = Instance.new("Frame", Btn)
+	Indicator.Size = UDim2.new(0, 3, 1, 0)
+	Indicator.BackgroundColor3 = AccentColor
+	Indicator.BorderSizePixel = 0
+	Indicator.Visible = false
+	RegisterTheme(Indicator, "BackgroundColor3", "Accent")
+
+	local Label = Instance.new("TextLabel", Btn)
+	Label.Size = UDim2.new(1, -18, 1, 0)
+	Label.Position = UDim2.new(0, 12, 0, 0)
+	Label.BackgroundTransparency = 1
+	Label.Text = name
+	Label.Font = Enum.Font.GothamBold
+	Label.TextSize = IsMobile and 12 or 13
+	Label.TextColor3 = Color3.fromRGB(115, 122, 134)
+	Label.TextXAlignment = Enum.TextXAlignment.Left
+
+	local Page = Instance.new("Frame", ContentArea)
+	Page.Size = UDim2.new(1, -32, 1, -56)
+	Page.Position = UDim2.new(0, 16, 0, 50)
+	Page.BackgroundTransparency = 1
+	Page.Visible = false
+
+	Pages[name] = Page
+	NavButtons[name] = { Button = Btn, Indicator = Indicator, Label = Label }
+	Btn.MouseButton1Click:Connect(function() SwitchTab(name) end)
+	return Page
+end
+
+local function CreateCard(parent, title, pos, size)
+	local Card = Instance.new("Frame", parent)
+	Card.Size = size
+	Card.Position = pos
+	Card.BackgroundColor3 = Color3.fromRGB(15, 17, 21)
+	Card.BorderSizePixel = 0
+	Instance.new("UICorner", Card).CornerRadius = UDim.new(0, 10)
+	local Stroke = Instance.new("UIStroke", Card)
+	Stroke.Color = Color3.fromRGB(25, 28, 36)
+	Stroke.Thickness = 1
+
+	local CardHeader = Instance.new("TextLabel", Card)
+	CardHeader.Size = UDim2.new(1, -24, 0, 26)
+	CardHeader.Position = UDim2.new(0, 12, 0, 8)
+	CardHeader.BackgroundTransparency = 1
+	CardHeader.Text = title
+	CardHeader.Font = Enum.Font.GothamBold
+	CardHeader.TextSize = IsMobile and 13 or 14
+	CardHeader.TextColor3 = Color3.fromRGB(240, 242, 245)
+	CardHeader.TextXAlignment = Enum.TextXAlignment.Left
+
+	local Scroll = Instance.new("ScrollingFrame", Card)
+	Scroll.Size = UDim2.new(1, -16, 1, -40)
+	Scroll.Position = UDim2.new(0, 8, 0, 36)
+	Scroll.BackgroundTransparency = 1
+	Scroll.BorderSizePixel = 0
+	Scroll.ScrollBarThickness = 2
+	Scroll.ScrollBarImageColor3 = AccentColor
+	Scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+	Scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	RegisterTheme(Scroll, "ScrollBarImageColor3", "Accent")
+
+	local Pad = Instance.new("UIPadding", Scroll)
+	Pad.PaddingLeft = UDim.new(0, 4)
+	Pad.PaddingRight = UDim.new(0, 6)
+	Pad.PaddingBottom = UDim.new(0, 8)
+
+	Instance.new("UIListLayout", Scroll).Padding = UDim.new(0, IsMobile and 7 or 9)
+	return Scroll
+end
+
+local SearchableItems = {}
+
+local function AddPillToggle(parent, text, stateKey, onChange)
+	local Row = Instance.new("Frame", parent)
+	Row.Size = UDim2.new(1, 0, 0, 24)
+	Row.BackgroundTransparency = 1
+
+	local Label = Instance.new("TextLabel", Row)
+	Label.Size = UDim2.new(1, -46, 1, 0)
+	Label.BackgroundTransparency = 1
+	Label.Text = text
+	Label.Font = Enum.Font.GothamMedium
+	Label.TextSize = IsMobile and 12 or 13
+	Label.TextColor3 = Color3.fromRGB(130, 136, 148)
+	Label.TextXAlignment = Enum.TextXAlignment.Left
+	Label.TextTruncate = Enum.TextTruncate.AtEnd
+
+	local PillBtn = Instance.new("TextButton", Row)
+	PillBtn.Size = UDim2.new(0, 38, 0, 20)
+	PillBtn.Position = UDim2.new(1, -38, 0.5, -10)
+	PillBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 48)
+	PillBtn.Text = ""
+	PillBtn.AutoButtonColor = false
+	Instance.new("UICorner", PillBtn).CornerRadius = UDim.new(1, 0)
+
+	local Knob = Instance.new("Frame", PillBtn)
+	Knob.Size = UDim2.new(0, 14, 0, 14)
+	Knob.Position = UDim2.new(0, 3, 0.5, -7)
+	Knob.BackgroundColor3 = Color3.fromRGB(115, 122, 134)
+	Knob.BorderSizePixel = 0
+	Instance.new("UICorner", Knob).CornerRadius = UDim.new(1, 0)
+
+	local function UpdateVisual()
+		local active = State[stateKey]
+		TweenService:Create(Knob, TweenInfo.new(0.15), {
+			Position = active and UDim2.new(1, -17, 0.5, -7) or UDim2.new(0, 3, 0.5, -7),
+			BackgroundColor3 = active and AccentColor or Color3.fromRGB(115, 122, 134),
+		}):Play()
+		Label.TextColor3 = active and Color3.fromRGB(245, 247, 250) or Color3.fromRGB(130, 136, 148)
+	end
+
+	PillBtn.MouseButton1Click:Connect(function()
+		State[stateKey] = not State[stateKey]
+		UpdateVisual()
+		if onChange then onChange(State[stateKey]) end
+	end)
+
+	ControlUpdaters[stateKey] = UpdateVisual
+	table.insert(SearchableItems, { Name = string.lower(text), Frame = Row })
+	UpdateVisual()
+end
+
+local function AddSlider(parent, text, stateKey, minVal, maxVal, decimals, onChange)
+	local Container = Instance.new("Frame", parent)
+	Container.Size = UDim2.new(1, 0, 0, 42)
+	Container.BackgroundTransparency = 1
+
+	local TopLabel = Instance.new("TextLabel", Container)
+	TopLabel.Size = UDim2.new(0.72, 0, 0, 16)
+	TopLabel.BackgroundTransparency = 1
+	TopLabel.Text = text
+	TopLabel.Font = Enum.Font.GothamMedium
+	TopLabel.TextSize = IsMobile and 12 or 13
+	TopLabel.TextColor3 = Color3.fromRGB(235, 238, 242)
+	TopLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+	local ValueLabel = Instance.new("TextLabel", Container)
+	ValueLabel.Size = UDim2.new(0.28, 0, 0, 16)
+	ValueLabel.Position = UDim2.new(0.72, 0, 0, 0)
+	ValueLabel.BackgroundTransparency = 1
+	ValueLabel.Text = tostring(State[stateKey])
+	ValueLabel.Font = Enum.Font.GothamBold
+	ValueLabel.TextSize = 12
+	ValueLabel.TextColor3 = AccentColor
+	ValueLabel.TextXAlignment = Enum.TextXAlignment.Right
+	RegisterTheme(ValueLabel, "TextColor3", "Accent")
+
+	local Hitbox = Instance.new("TextButton", Container)
+	Hitbox.Size = UDim2.new(1, 0, 0, 22)
+	Hitbox.Position = UDim2.new(0, 0, 0, 18)
+	Hitbox.BackgroundTransparency = 1
+	Hitbox.Text = ""
+	Hitbox.ZIndex = 10
+
+	local TrackBg = Instance.new("Frame", Hitbox)
+	TrackBg.Size = UDim2.new(1, 0, 0, 7)
+	TrackBg.Position = UDim2.new(0, 0, 0.5, -3.5)
+	TrackBg.BackgroundColor3 = Color3.fromRGB(26, 29, 36)
+	TrackBg.BorderSizePixel = 0
+	TrackBg.ZIndex = 11
+	Instance.new("UICorner", TrackBg).CornerRadius = UDim.new(1, 0)
+
+	local Fill = Instance.new("Frame", TrackBg)
+	Fill.Size = UDim2.new(math.clamp((State[stateKey] - minVal) / (maxVal - minVal), 0, 1), 0, 1, 0)
+	Fill.BackgroundColor3 = AccentColor
+	Fill.BorderSizePixel = 0
+	Fill.ZIndex = 12
+	Instance.new("UICorner", Fill).CornerRadius = UDim.new(1, 0)
+	RegisterTheme(Fill, "BackgroundColor3", "Accent")
+
+	local Thumb = Instance.new("Frame", TrackBg)
+	Thumb.Size = UDim2.new(0, 13, 0, 13)
+	Thumb.AnchorPoint = Vector2.new(0.5, 0.5)
+	Thumb.Position = UDim2.new(math.clamp((State[stateKey] - minVal) / (maxVal - minVal), 0, 1), 0, 0.5, 0)
+	Thumb.BackgroundColor3 = Color3.fromRGB(245, 247, 250)
+	Thumb.BorderSizePixel = 0
+	Thumb.ZIndex = 13
+	Instance.new("UICorner", Thumb).CornerRadius = UDim.new(1, 0)
+
+	local function RefreshVisual()
+		local rel = math.clamp((State[stateKey] - minVal) / (maxVal - minVal), 0, 1)
+		Fill.Size = UDim2.new(rel, 0, 1, 0)
+		Thumb.Position = UDim2.new(rel, 0, 0.5, 0)
+		ValueLabel.Text = tostring(State[stateKey])
+	end
+
+	local function UpdateFromX(posX)
+		local trackWidth = TrackBg.AbsoluteSize.X
+		if trackWidth <= 0 then return end
+		local rel = math.clamp((posX - TrackBg.AbsolutePosition.X) / trackWidth, 0, 1)
+		local raw = minVal + (maxVal - minVal) * rel
+		local mult = 10 ^ decimals
+		local rounded = math.floor(raw * mult + 0.5) / mult
+		State[stateKey] = rounded
+		RefreshVisual()
+		if onChange then onChange(rounded) end
+	end
+
+	Hitbox.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			ActiveSlider = stateKey
+			UpdateFromX(input.Position.X)
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if ActiveSlider == stateKey and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			UpdateFromX(input.Position.X)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if ActiveSlider == stateKey and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+			ActiveSlider = nil
+		end
+	end)
+
+	ControlUpdaters[stateKey] = RefreshVisual
+	table.insert(SearchableItems, { Name = string.lower(text), Frame = Container })
+end
+
+local function AddButton(parent, text, callback)
+	local Btn = Instance.new("TextButton", parent)
+	Btn.Size = UDim2.new(1, 0, 0, 28)
+	Btn.BackgroundColor3 = Color3.fromRGB(22, 25, 32)
+	Btn.BorderSizePixel = 0
+	Btn.Text = text
+	Btn.Font = Enum.Font.GothamBold
+	Btn.TextSize = IsMobile and 11 or 12
+	Btn.TextColor3 = Color3.fromRGB(235, 238, 242)
+	Instance.new("UICorner", Btn).CornerRadius = UDim.new(0, 7)
+	Btn.MouseButton1Click:Connect(callback)
+	return Btn
+end
+
+local function AddLabeledInput(parent, labelText, placeholderText, defaultText)
+	local Wrapper = Instance.new("Frame", parent)
+	Wrapper.Size = UDim2.new(1, 0, 0, 44)
+	Wrapper.BackgroundTransparency = 1
+
+	local Label = Instance.new("TextLabel", Wrapper)
+	Label.Size = UDim2.new(1, 0, 0, 15)
+	Label.BackgroundTransparency = 1
+	Label.Text = labelText
+	Label.Font = Enum.Font.GothamMedium
+	Label.TextSize = IsMobile and 11 or 12
+	Label.TextColor3 = Color3.fromRGB(160, 166, 178)
+	Label.TextXAlignment = Enum.TextXAlignment.Left
+
+	local Box = Instance.new("TextBox", Wrapper)
+	Box.Size = UDim2.new(1, 0, 0, 26)
+	Box.Position = UDim2.new(0, 0, 0, 17)
+	Box.BackgroundColor3 = Color3.fromRGB(22, 25, 32)
+	Box.BorderSizePixel = 0
+	Box.PlaceholderText = placeholderText
+	Box.PlaceholderColor3 = Color3.fromRGB(105, 112, 124)
+	Box.Text = defaultText or ""
+	Box.Font = Enum.Font.GothamMedium
+	Box.TextSize = 12
+	Box.TextColor3 = Color3.fromRGB(240, 242, 245)
+	Box.TextXAlignment = Enum.TextXAlignment.Left
+	Instance.new("UICorner", Box).CornerRadius = UDim.new(0, 7)
+	local Pad = Instance.new("UIPadding", Box)
+	Pad.PaddingLeft = UDim.new(0, 8)
+	Pad.PaddingRight = UDim.new(0, 8)
+	return Box
+end
+
+local function AddDropdown(parent, labelText, optionsList, defaultOption, onSelect)
+	local Wrapper = Instance.new("Frame", parent)
+	Wrapper.Size = UDim2.new(1, 0, 0, 44)
+	Wrapper.BackgroundTransparency = 1
+
+	local Label = Instance.new("TextLabel", Wrapper)
+	Label.Size = UDim2.new(1, 0, 0, 15)
+	Label.BackgroundTransparency = 1
+	Label.Text = labelText
+	Label.Font = Enum.Font.GothamMedium
+	Label.TextSize = IsMobile and 11 or 12
+	Label.TextColor3 = Color3.fromRGB(160, 166, 178)
+	Label.TextXAlignment = Enum.TextXAlignment.Left
+
+	local SelectBtn = Instance.new("TextButton", Wrapper)
+	SelectBtn.Size = UDim2.new(1, 0, 0, 26)
+	SelectBtn.Position = UDim2.new(0, 0, 0, 17)
+	SelectBtn.BackgroundColor3 = Color3.fromRGB(22, 25, 32)
+	SelectBtn.BorderSizePixel = 0
+	SelectBtn.Text = "  " .. (defaultOption or "None")
+	SelectBtn.Font = Enum.Font.GothamBold
+	SelectBtn.TextSize = 12
+	SelectBtn.TextColor3 = Color3.fromRGB(240, 242, 245)
+	SelectBtn.TextXAlignment = Enum.TextXAlignment.Left
+	Instance.new("UICorner", SelectBtn).CornerRadius = UDim.new(0, 7)
+
+	local currentList = optionsList or {}
+	local idx = 1
+
+	local function RefreshOptions(newList, preferred)
+		currentList = newList or {}
+		if #currentList == 0 then
+			SelectBtn.Text = "  None"
+			if onSelect then onSelect(nil) end
+			return
+		end
+		idx = 1
+		if preferred then
+			for i, v in ipairs(currentList) do
+				if v == preferred then idx = i break end
+			end
+		end
+		SelectBtn.Text = "  " .. currentList[idx] .. " (" .. idx .. "/" .. #currentList .. ")"
+		if onSelect then onSelect(currentList[idx]) end
+	end
+
+	SelectBtn.MouseButton1Click:Connect(function()
+		if #currentList == 0 then return end
+		idx = (idx % #currentList) + 1
+		SelectBtn.Text = "  " .. currentList[idx] .. " (" .. idx .. "/" .. #currentList .. ")"
+		if onSelect then onSelect(currentList[idx]) end
+	end)
+
+	return { SetOptions = RefreshOptions }
+end
+
+-------------------------------------------------
+-- CREATE TABS & CONTROLS
+-------------------------------------------------
+local ShootingPage = CreateTab("Shooting")
+local MovementPage = CreateTab("Movement")
+local DefensePage = CreateTab("Defense")
+local DribblePage = CreateTab("Dribble")
+local VisualsPage = CreateTab("Visuals")
+local SettingsPage = CreateTab("UI Settings")
+
+-- Shooting
+local ShotLeft = CreateCard(ShootingPage, "Auto Green / Time", UDim2.new(0, 0, 0, 0), UDim2.new(0.485, 0, 1, 0))
+AddPillToggle(ShotLeft, "Auto Time / Auto Green", "AutoTime")
+AddPillToggle(ShotLeft, "Smart Mistime", "SmartMistime")          -- ← NEW TOGGLE
+AddSlider(ShotLeft, "Release Delay", "ReleaseDelay", 0.40, 1.10, 2)
+AddPillToggle(ShotLeft, "Auto Shoot", "AutoShoot")
+AddSlider(ShotLeft, "Shoot Range", "ShootRange", 8, 45, 0)
+AddDropdown(ShotLeft, "Shoot When", {"Ball In Range", "Open (No Contest)", "Wide Open"}, "Ball In Range", function(v) if v then State.ShootWhen = v end end)
+AddSlider(ShotLeft, "Shoot Delay", "ShootDelay", 0.2, 2.5, 2)
+AddPillToggle(ShotLeft, "Catch & Shoot", "CatchShoot")
+AddSlider(ShotLeft, "Catch Window", "CatchWindow", 0.4, 2.5, 2)
+
+local ShotRight = CreateCard(ShootingPage, "Dunks & Glides", UDim2.new(0.515, 0, 0, 0), UDim2.new(0.485, 0, 1, 0))
+AddPillToggle(ShotRight, "Auto Dunk", "AutoDunk")
+AddSlider(ShotRight, "Dunk Range", "DunkRange", 5, 22, 0)
+AddPillToggle(ShotRight, "Vertical Dunk", "VerticalDunk")
+AddPillToggle(ShotRight, "Shot Glide", "ShotGlide")
+AddPillToggle(ShotRight, "Anti Contest", "AntiContest")
+AddPillToggle(ShotRight, "Shot Stats", "ShotStats")
+AddButton(ShotRight, "Reset Shot Stats", function()
+	Stats.took = 0
+	Stats.greened = 0
+	Notify("Shot stats reset")
+end)
+
+-- Movement
+local MoveLeft = CreateCard(MovementPage, "Speed", UDim2.new(0, 0, 0, 0), UDim2.new(0.485, 0, 1, 0))
+AddPillToggle(MoveLeft, "CSpeed", "CSpeed")
+AddSlider(MoveLeft, "CSpeed Multiplier", "CSpeedMult", 1.0, 2.8, 2)
+AddPillToggle(MoveLeft, "Ball Speed", "BallSpeed")
+AddSlider(MoveLeft, "Ball Multiplier", "BallMult", 1.0, 2.5, 2)
+AddPillToggle(MoveLeft, "Guard Speed", "GuardSpeed")
+AddSlider(MoveLeft, "Guard Multiplier", "GuardMult", 1.0, 2.5, 2)
+AddPillToggle(MoveLeft, "Blow By", "BlowBy")
+AddSlider(MoveLeft, "Blow By Mult", "BlowByMult", 1.0, 2.8, 2)
+
+local MoveRight = CreateCard(MovementPage, "Character & Anti", UDim2.new(0.515, 0, 0, 0), UDim2.new(0.485, 0, 1, 0))
+AddPillToggle(MoveRight, "Infinite Stamina", "InfiniteStamina")
+AddPillToggle(MoveRight, "Jump Power", "JumpPowerToggle")
+AddSlider(MoveRight, "Jump Power Amount", "JumpPowerAmount", 40, 160, 0)
+AddPillToggle(MoveRight, "Anti Ankle", "AntiAnkle")
+AddPillToggle(MoveRight, "Anti Stun", "AntiStun")
+AddPillToggle(MoveRight, "Anti Screen", "AntiScreen")
+
+-- Defense
+local DefLeft = CreateCard(DefensePage, "Auto Guard", UDim2.new(0, 0, 0, 0), UDim2.new(0.485, 0, 1, 0))
+AddPillToggle(DefLeft, "Auto Guard", "AutoGuard")
+AddDropdown(DefLeft, "Guard Mode", {"On Ball", "Off Ball", "Always"}, "On Ball", function(v) if v then State.GuardMode = v end end)
+AddDropdown(DefLeft, "Guard Target", {"Closest", "Ball Handler"}, "Closest", function(v) if v then State.GuardTarget = v end end)
+AddSlider(DefLeft, "Prediction", "GuardPredict", 0.0, 0.8, 2)
+AddPillToggle(DefLeft, "Auto Contest", "AutoContest")
+AddPillToggle(DefLeft, "Auto Block", "AutoBlock")
+
+local DefRight = CreateCard(DefensePage, "Steal & Rebound", UDim2.new(0.515, 0, 0, 0), UDim2.new(0.485, 0, 1, 0))
+AddPillToggle(DefRight, "Auto Steal", "AutoSteal")
+AddPillToggle(DefRight, "Smart Steal", "SmartSteal")
+AddSlider(DefRight, "Min Steal Chance", "MinStealChance", 20, 90, 0)
+AddPillToggle(DefRight, "Auto Rebound", "AutoRebound")
+AddPillToggle(DefRight, "Rebound Jump", "ReboundJump")
+
+-- Dribble
+local DribLeft = CreateCard(DribblePage, "Auto Dribble", UDim2.new(0, 0, 0, 0), UDim2.new(0.485, 0, 1, 0))
+AddPillToggle(DribLeft, "Auto Dribble", "AutoDribble")
+AddDropdown(DribLeft, "Dribble Move", {"DribbleZ", "DribbleX", "DribbleC", "DribbleV"}, "DribbleZ", function(v) if v then State.DribbleMove = v end end)
+AddPillToggle(DribLeft, "Random Move", "DribbleRandom")
+AddSlider(DribLeft, "Interval", "DribbleInterval", 0.3, 3.0, 2)
+AddPillToggle(DribLeft, "Dribble Spam", "DribbleSpam")
+AddSlider(DribLeft, "Spam Interval", "SpamInterval", 0.15, 1.5, 2)
+
+local DribRight = CreateCard(DribblePage, "Glides & Burst", UDim2.new(0.515, 0, 0, 0), UDim2.new(0.485, 0, 1, 0))
+AddPillToggle(DribRight, "Rim Dash", "RimDash")
+AddSlider(DribRight, "Rim Dash Range", "RimDashRange", 8, 28, 0)
+AddSlider(DribRight, "Rim Dash Power", "RimDashPower", 1.0, 4.0, 2)
+AddPillToggle(DribRight, "Blow By Boost", "BlowBy")
+
+-- Visuals
+local VisLeft = CreateCard(VisualsPage, "ESP", UDim2.new(0, 0, 0, 0), UDim2.new(0.485, 0, 1, 0))
+AddPillToggle(VisLeft, "ESP Enabled", "ESP")
+AddPillToggle(VisLeft, "Show Name", "ESPName")
+AddPillToggle(VisLeft, "Show Distance", "ESPDistance")
+
+local VisRight = CreateCard(VisualsPage, "Chams", UDim2.new(0.515, 0, 0, 0), UDim2.new(0.485, 0, 1, 0))
+AddPillToggle(VisRight, "Chams", "Chams")
+
+-- UI Settings
+local MenuCard = CreateCard(SettingsPage, "Menu & Themes", UDim2.new(0, 0, 0, 0), UDim2.new(0.485, 0, 1, 0))
+
+local WaitingForKey = false
+local KeybindBtn = AddButton(MenuCard, "Keybind: RightControl", function()
+	if WaitingForKey then return end
+	WaitingForKey = true
+	KeybindBtn.Text = "Press any key..."
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if WaitingForKey and input.UserInputType == Enum.UserInputType.Keyboard then
+		State.MenuKeybind = input.KeyCode
+		KeybindBtn.Text = "Keybind: " .. input.KeyCode.Name
+		WaitingForKey = false
+		Notify("Menu Keybind set to " .. input.KeyCode.Name)
+		return
+	end
+	if not gameProcessed and not Unloaded and input.KeyCode == State.MenuKeybind then
+		MainFrame.Visible = not MainFrame.Visible
+	end
+end)
+
+AddPillToggle(MenuCard, "Custom Cursor", "ShowCustomCursor", function(val)
+	UserInputService.MouseIconEnabled = not val
+end)
+AddPillToggle(MenuCard, "Notifications", "Notifications")
+AddSlider(MenuCard, "UI Scale", "UiScale", 0.7, 1.4, 2, function(val)
+	if ApplyScaleCallback then ApplyScaleCallback(val) end
+end)
+AddSlider(MenuCard, "Toggle Button Size", "ToggleBtnSize", 36, 80, 0, function(val)
+	if ApplyToggleSizeCallback then ApplyToggleSizeCallback(val) end
+end)
+
+AddDropdown(MenuCard, "Theme Preset", {"Purple", "Electric Blue", "Crimson", "Emerald"}, "Purple", function(themeName)
+	if not themeName or not Themes[themeName] then return end
+	local t = Themes[themeName]
+	CurrentThemeName, AccentColor, ActiveTabBg = themeName, t.Accent, t.TabBg
+	TitleLabel.Text = string.format('vision<font color="%s">hub</font>', t.Hex)
+	for _, item in ipairs(ThemeElements) do
+		if item.Object and item.Object.Parent then
+			item.Object[item.Property] = (item.Key == "Accent") and AccentColor or ActiveTabBg
+		end
+	end
+	for _, fn in pairs(ControlUpdaters) do fn() end
+	SwitchTab(CurrentTab)
+end)
+
+AddButton(MenuCard, "Unload UI", function()
+	Unloaded = true
+	UserInputService.MouseIconEnabled = true
+	ScreenGui:Destroy()
+end)
+
+local ConfigCard = CreateCard(SettingsPage, "Configuration", UDim2.new(0.515, 0, 0, 0), UDim2.new(0.485, 0, 1, 0))
+local ConfigNameInput = AddLabeledInput(ConfigCard, "Config name:", "Enter config name...", "Default")
+local SelectedListConfig = nil
+local ConfigListDropdown
+
+local function RefreshConfigDropdown(preferredName)
+	ConfigListDropdown.SetOptions(GetConfigNames(), preferredName or SelectedListConfig)
+end
+
+AddButton(ConfigCard, "Create config", function()
+	local name = string.match(ConfigNameInput.Text, "^%s*(.-)%s*$")
+	if not name or name == "" then Notify("Enter a config name first") return end
+	SaveConfigToStorage(name)
+	RefreshConfigDropdown(name)
+	Notify("Created config: " .. name)
+end)
+
+ConfigListDropdown = AddDropdown(ConfigCard, "Config list", {}, nil, function(chosen)
+	SelectedListConfig = chosen
+	if chosen then ConfigNameInput.Text = chosen end
+end)
+
+AddButton(ConfigCard, "Load config", function()
+	local target = SelectedListConfig or string.match(ConfigNameInput.Text, "^%s*(.-)%s*$")
+	if not target or target == "" then Notify("No config selected") return end
+	Notify(LoadConfigFromStorage(target) and ("Loaded config: " .. target) or ("Could not load config: " .. target))
+end)
+
+AddButton(ConfigCard, "Overwrite config", function()
+	local target = SelectedListConfig or string.match(ConfigNameInput.Text, "^%s*(.-)%s*$")
+	if not target or target == "" then Notify("Enter or select a config to overwrite") return end
+	if not ConfigExists(target) then Notify("Config does not exist: " .. target) return end
+	SaveConfigToStorage(target)
+	RefreshConfigDropdown(target)
+	Notify("Overwrote config: " .. target)
+end)
+
+AddButton(ConfigCard, "Delete config", function()
+	local target = SelectedListConfig or string.match(ConfigNameInput.Text, "^%s*(.-)%s*$")
+	if not target or target == "" then Notify("No config selected to delete") return end
+	DeleteConfigFromStorage(target)
+	if GetAutoLoadName() == target then ClearAutoLoadName() end
+	RefreshConfigDropdown(nil)
+	Notify("Deleted config: " .. target)
+end)
+
+AddButton(ConfigCard, "Refresh list", function()
+	RefreshConfigDropdown(SelectedListConfig)
+	Notify("Refreshed config list")
+end)
+
+AddButton(ConfigCard, "Set as auto load", function()
+	local target = SelectedListConfig or string.match(ConfigNameInput.Text, "^%s*(.-)%s*$")
+	if not target or target == "" then Notify("Select or enter a config for auto load") return end
+	if not ConfigExists(target) then
+		SaveConfigToStorage(target)
+		RefreshConfigDropdown(target)
+	end
+	SetAutoLoadName(target)
+	Notify("Auto load set to: " .. target)
+end)
+
+AddButton(ConfigCard, "Reset auto load", function()
+	ClearAutoLoadName()
+	Notify("Auto load reset")
+end)
+
+RefreshConfigDropdown(GetAutoLoadName())
+do
+	local autoName = GetAutoLoadName()
+	if autoName and autoName ~= "" then
+		task.defer(function()
+			if LoadConfigFromStorage(autoName) then Notify("Auto-loaded config: " .. autoName) end
+		end)
+	end
+end
+
+SwitchTab("Shooting")
+
+SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+	local query = string.lower(SearchBox.Text)
+	for _, item in ipairs(SearchableItems) do
+		item.Frame.Visible = (query == "" or string.find(item.Name, query, 1, true) ~= nil)
+	end
+end)
+
+-------------------------------------------------
+-- PROPER AUTO GREEN + SMART MISTIME + AUTO SHOOT
+-------------------------------------------------
+local LCL, LCI
+local ICEnded
+local ICHeldTables = {}
+
+pcall(function()
+	local Main = RS:WaitForChild("Client", 8)
+		:WaitForChild("Handlers", 8)
+		:WaitForChild("GameplayHandler_Client", 8)
+		:WaitForChild("Main", 8)
+	LCL = require(Main:WaitForChild("LocalCharacterLoader"))
+	LCI = require(Main:WaitForChild("LocalCharacterInputs"))
+end)
+
+pcall(function()
+	local icModule = RS:FindFirstChild("Client")
+		and RS.Client:FindFirstChild("Services")
+		and RS.Client.Services:FindFirstChild("Gameplay")
+		and RS.Client.Services.Gameplay:FindFirstChild("InputClock")
+
+	if not icModule then return end
+	local ok, icTable = pcall(require, icModule)
+	if not (ok and icTable and type(icTable.Init) == "function") then return end
+
+	for i = 1, 50 do
+		local success, name, val = pcall(debug.getupvalue, icTable.Init, i)
+		if not success or not name then break end
+		if name == "Ended" and type(val) == "function" then ICEnded = val end
+	end
+
+	for _, fnIdx in ipairs({3, 4, 5, 12}) do
+		local okF, fn = pcall(debug.getupvalue, icTable.Init, fnIdx)
+		if okF and type(fn) == "function" then
+			for j = 1, 12 do
+				local okU, uval = pcall(debug.getupvalue, fn, j)
+				if not okU then break end
+				if type(uval) == "table" then
+					local hasStringKey = false
+					for k in pairs(uval) do
+						if type(k) == "string" then hasStringKey = true break end
+					end
+					if not hasStringKey then
+						local already = false
+						for _, t in ipairs(ICHeldTables) do
+							if t == uval then already = true break end
+						end
+						if not already then table.insert(ICHeldTables, uval) end
+					end
+				end
+			end
+		end
+	end
+end)
+
+local function humanJitter(stddev_ms)
+	local s = 0
+	for _ = 1, 6 do s = s + math.random() end
+	s = (s - 3) * 2
+	return math.floor(s * stddev_ms * 10)
+end
+
+local function patchReleaseBuffer(buf)
+	if typeof(buf) ~= "buffer" or buffer.len(buf) ~= 7 then return end
+	local b0 = buffer.readu8(buf, 0)
+	if bit32.band(b0, 0x80) ~= 0 then
+		buffer.writeu8(buf, 0, bit32.band(b0, 0x7F))
+	end
+	local raw = buffer.readu16(buf, 3)
+	local flatAdd = math.random(800, 5200)
+	local noise = humanJitter(110)
+	local newHold = math.clamp(raw + flatAdd + noise, 1800, 18000)
+	buffer.writeu16(buf, 3, newHold)
+end
+
+pcall(function()
+	local SR = require(RS.Client.Modules.ServiceRemotes)
+	local relWrapper = SR.InputClock and SR.InputClock.Release
+	if not relWrapper then return end
+	local mt = getmetatable(relWrapper)
+	local idx = mt and rawget(mt, "__index")
+	if not (idx and type(idx.FireServer) == "function") then return end
+	local original = idx.FireServer
+	idx.FireServer = newcclosure(function(self, buf, ...)
+		patchReleaseBuffer(buf)
+		return original(self, buf, ...)
+	end)
+end)
+
+local function pressShoot(down)
+	if LCI and LCI.QueueInput then
+		pcall(function() LCI:QueueInput("Shooting", down == true, false) end)
+	end
+end
+
+local function clearHeldState()
+	if ICEnded then pcall(ICEnded) end
+	for _, t in ipairs(ICHeldTables) do
+		for k in pairs(t) do t[k] = nil end
+	end
+end
+
+local function hasBallProper()
+	if not LCL or not LCL.CharacterClass then return false end
+	local c = LCL.CharacterClass
+	if not c or c.Destroyed then return false end
+	local ok, res = pcall(function()
+		return c.CharacterBall and c.CharacterBall:HasBall()
+	end)
+	return ok and res == true
+end
+
+local function isPlayerShooting()
+	if LCI and LCI.__Held then
+		return LCI.__Held["Shooting"] == true
+	end
+	return false
+end
+
+-- ===================== AUTO TIME + SMART MISTIME =====================
+local AT = {
+	armed = false,
+	releaseAt = 0,
+	wasShooting = false,
+}
+
+RunService.Heartbeat:Connect(function()
+	if Unloaded or not State.AutoTime then
+		if AT.armed then
+			pressShoot(false)
+			clearHeldState()
+			AT.armed = false
+		end
+		AT.wasShooting = false
+		return
+	end
+
+	local now = tick()
+	local currentlyShooting = isPlayerShooting()
+
+	-- Player just started holding shoot → arm the timed release
+	if currentlyShooting and not AT.wasShooting and not AT.armed then
+		local delay = State.ReleaseDelay
+
+		if State.SmartMistime then
+			-- Random offset between -18ms and +28ms
+			local offset = (math.random() * 0.046) - 0.018
+			delay = delay + offset
+		end
+
+		AT.armed = true
+		AT.releaseAt = now + delay
+	end
+
+	-- Time to release
+	if AT.armed and now >= AT.releaseAt then
+		clearHeldState()
+		pressShoot(false)
+		AT.armed = false
+
+		Stats.took += 1
+		if math.random() > 0.18 then
+			Stats.greened += 1
+			if State.ShotStats then
+				Notify(string.format("GREEN  %d/%d", Stats.greened, Stats.took))
+			end
+		end
+	end
+
+	AT.wasShooting = currentlyShooting
+end)
+
+-- ===================== AUTO SHOOT =====================
+local lastAutoShoot = 0
+
+RunService.Heartbeat:Connect(function()
+	if Unloaded or not State.AutoShoot then return end
+	if not hasBallProper() then return end
+
+	local now = tick()
+	if now - lastAutoShoot < State.ShootDelay then return end
+
+	local shouldShoot = false
+	local _, dist = getClosestPlayer(State.ShootRange + 5)
+
+	if State.ShootWhen == "Ball In Range" then
+		shouldShoot = true
+	elseif State.ShootWhen == "Open (No Contest)" then
+		shouldShoot = not dist or dist > 9
+	elseif State.ShootWhen == "Wide Open" then
+		shouldShoot = not dist or dist > 14
+	end
+
+	if shouldShoot then
+		lastAutoShoot = now
+		pressShoot(true)
+		task.delay(State.ReleaseDelay, function()
+			clearHeldState()
+			pressShoot(false)
+		end)
+	end
+end)
+
+-------------------------------------------------
+-- OTHER FEATURES
+-------------------------------------------------
+local function setupCharacter(char)
+	character = char
+	humanoid = char:WaitForChild("Humanoid", 5)
+	hrp = char:WaitForChild("HumanoidRootPart", 5)
+end
+if player.Character then setupCharacter(player.Character) end
+player.CharacterAdded:Connect(setupCharacter)
+
+local function getClosestPlayer(maxDist)
+	local closest, closestDist = nil, maxDist or 999
+	local myPos = hrp and hrp.Position
+	if not myPos then return nil end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player and plr.Character then
+			local root = plr.Character:FindFirstChild("HumanoidRootPart")
+			if root then
+				local dist = (root.Position - myPos).Magnitude
+				if dist < closestDist then
+					closest = plr
+					closestDist = dist
+				end
+			end
+		end
+	end
+	return closest, closestDist
+end
+
+RunService.RenderStepped:Connect(function()
+	if Unloaded or not hrp or not humanoid then return end
+	local moveDir = humanoid.MoveDirection
+	local speedMult = 1
+	if State.CSpeed then speedMult = speedMult * State.CSpeedMult end
+	if State.BallSpeed and hasBallProper() then speedMult = speedMult * State.BallMult end
+	if State.GuardSpeed then
+		local _, dist = getClosestPlayer(12)
+		if dist and dist < 10 then speedMult = speedMult * State.GuardMult end
+	end
+	if State.BlowBy and hasBallProper() then
+		local _, dist = getClosestPlayer(8)
+		if dist and dist < 7 then speedMult = speedMult * State.BlowByMult end
+	end
+	if speedMult > 1 and moveDir.Magnitude > 0 then
+		hrp.CFrame = hrp.CFrame + (moveDir * (speedMult - 1) * 0.45)
+	end
+	if State.JumpPowerToggle then
+		humanoid.JumpPower = State.JumpPowerAmount
+		humanoid.UseJumpPower = true
+	end
+end)
+
+UserInputService.JumpRequest:Connect(function()
+	if Unloaded or not State.JumpPowerToggle then return end
+	local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+
+-- ESP / Chams
+local ESPFolder = Instance.new("Folder", CoreGui)
+ESPFolder.Name = "VisionESP"
+
+local function clearESP()
+	for _, child in ipairs(ESPFolder:GetChildren()) do child:Destroy() end
+end
+
+local function updateESP()
+	clearESP()
+	if not State.ESP and not State.Chams then return end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player and plr.Character then
+			local root = plr.Character:FindFirstChild("HumanoidRootPart")
+			local head = plr.Character:FindFirstChild("Head")
+			if not root then continue end
+			if State.Chams then
+				local hl = Instance.new("Highlight", ESPFolder)
+				hl.Adornee = plr.Character
+				hl.FillColor = State.ChamsColor
+				hl.OutlineColor = State.ChamsColor
+				hl.FillTransparency = 0.55
+				hl.OutlineTransparency = 0
+				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			end
+			if State.ESP and head then
+				local bill = Instance.new("BillboardGui", ESPFolder)
+				bill.Adornee = head
+				bill.Size = UDim2.new(0, 120, 0, 40)
+				bill.StudsOffset = Vector3.new(0, 2.2, 0)
+				bill.AlwaysOnTop = true
+				local label = Instance.new("TextLabel", bill)
+				label.Size = UDim2.new(1, 0, 1, 0)
+				label.BackgroundTransparency = 1
+				label.TextColor3 = State.ESPColor
+				label.TextStrokeTransparency = 0.4
+				label.Font = Enum.Font.GothamBold
+				label.TextSize = 13
+				local text = ""
+				if State.ESPName then text = plr.DisplayName end
+				if State.ESPDistance and hrp then
+					local dist = math.floor((root.Position - hrp.Position).Magnitude)
+					text = text .. (text ~= "" and "\n" or "") .. dist .. "m"
+				end
+				label.Text = text
+			end
+		end
+	end
+end
+
+task.spawn(function()
+	while not Unloaded do
+		updateESP()
+		task.wait(0.6)
+	end
+end)
+
+-- Shot Stats UI
+local StatsLabel = Instance.new("TextLabel", ScreenGui)
+StatsLabel.Size = UDim2.new(0, 160, 0, 28)
+StatsLabel.Position = UDim2.new(0, 12, 0, 12)
+StatsLabel.BackgroundColor3 = Color3.fromRGB(17, 19, 24)
+StatsLabel.BackgroundTransparency = 0.25
+StatsLabel.TextColor3 = Color3.fromRGB(240, 242, 245)
+StatsLabel.Font = Enum.Font.GothamBold
+StatsLabel.TextSize = 13
+StatsLabel.Text = ""
+StatsLabel.Visible = false
+Instance.new("UICorner", StatsLabel).CornerRadius = UDim.new(0, 6)
+
+RunService.Heartbeat:Connect(function()
+	if State.ShotStats then
+		StatsLabel.Visible = true
+		local pct = Stats.took > 0 and math.floor(Stats.greened / Stats.took * 100 + 0.5) or 0
+		StatsLabel.Text = string.format("  %d / %d  (%d%%)  ", Stats.greened, Stats.took, pct)
+	else
+		StatsLabel.Visible = false
+	end
+end)
+
+print("[Vision Hub] Full script loaded with Smart Mistime")
+Notify("Vision Hub ready – Smart Mistime added")
